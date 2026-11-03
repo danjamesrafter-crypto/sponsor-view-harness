@@ -10460,7 +10460,7 @@ Object.assign(PAGE_TITLE, { setup: 'Setup', diagnostics: 'Diagnostics', probe: '
    - Release project (info.sponsor_view_release = true): sponsor mode. Reads only that file plus query notes on that project.
    CRO state (policy, holds, audit, internal notes, pending replies) lives in study project info.sponsor_view. It stays off the release project. ============ */
 const LIVE = { ext: null, mode: 'loading', site: '', writable: false, pid: '', project: null, releaseId: '', release: null, R: null, calls: [], err: null, publishedAt: null, publishing: false, lastPayload: '', copies: {}, audit: [], probe: null, studyId: '', mapping: { site: '', tp: 0, sessions: 0, subjects: 0, tasks: 0, qcTags: false }, lastSaved: '', busy: '' };
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const WRITE_SITES = ['r6nvg8'];
 const RELEASE_FILE = 'sponsor-release.json';
 const WRITE_OK = [/^POST \/projects$/, /^POST \/subjects$/, /^POST \/projects\/[^/]+\/notes$/, /^POST \/sessions\/[^/]+\/copy$/, /^PATCH \/(projects|subjects|sessions|acquisitions)\/[^/]+\/info$/];
@@ -10478,7 +10478,7 @@ async function api(m, path, params, body, opts = {}) {
     c.ok = true; c.status = 'OK'; c.ms = Math.round(performance.now() - t0);
     const row = Array.isArray(r) ? r[0] : (r && r.results ? r.results[0] : r); if (!opts.quiet) c.sample = keysOnly(row);
     return r;
-  } catch (e) { c.status = String((e && (e.status || e.statusCode || e.message)) || e).slice(0, 120); c.ms = Math.round(performance.now() - t0); throw e; }
+  } catch (e) { const d = e && (e.error || e.detail || e.body); c.detail = d ? (typeof d === 'string' ? d : JSON.stringify(d)).slice(0, 400) : ''; c.status = String((e && (e.status || e.statusCode || e.message)) || e).slice(0, 120); c.ms = Math.round(performance.now() - t0); if (c.detail) e.detailText = c.detail; throw e; }
 }
 async function pageAll(path, params) {
   let out = [], skip = 0; const limit = 500, seen = new Set();
@@ -10634,10 +10634,15 @@ async function copySessions(n) {
     try {
       let dst = subs.find(x => x.label === s.subject.label);
       if (!dst) { const r = await api('POST', '/subjects', undefined, { project: LIVE.releaseId, label: s.subject.label }); dst = { _id: r._id || r, label: s.subject.label }; subs.push(dst); }
-      const c = await api('POST', `/sessions/${s._id}/copy`, undefined, { dst_project_id: LIVE.releaseId, dst_subject_id: dst._id, dst_session_label: s.label, filter: { exclude_analysis: true, exclude_annotations: true, exclude_notes: true, exclude_tags: true, exclude_empty_containers: true } });
+      const filter = { exclude_analysis: true, exclude_annotations: true, exclude_notes: true, exclude_tags: true, exclude_empty_containers: true };
+      /* the API rejected the first body shape on r6nvg8 with a 422, so try the documented variants and record which one works */
+      const shapes = [{ dst_subject_id: dst._id, dst_session_label: s.label, filter }, { dst_project_id: LIVE.releaseId, dst_subject_id: dst._id, dst_session_label: s.label, filter }, { dst_subject_id: dst._id, filter }, { dst_subject_id: dst._id }];
+      let c = null, last = null;
+      for (const body of shapes) { try { c = await api('POST', `/sessions/${s._id}/copy`, undefined, body); LIVE.mapping.copyShape = Object.keys(body).join(', '); break; } catch (e) { last = e; if (e.status !== 422) break; } }
+      if (!c) throw last;
       LIVE.copies[s._id] = c._id || c.id;
       audit('Session Copied', `${s.subject.label} ${s.label}`, 'Copied to release project');
-    } catch (e) { LIVE.err = `Copy failed for ${s.subject.label} ${s.label}: ${e.message || e}`; }
+    } catch (e) { LIVE.err = `Copy failed for ${s.subject.label} ${s.label}: ${e.status || ''} ${e.detailText || e.message || e}`; }
   }
   LIVE.busy = ''; await leakAudit(); rerender();
 }
@@ -10682,7 +10687,7 @@ function SetupPage() {
     ${LIVE.err && html`<${AlertPanel} severity="error" title="Last Error" description=${LIVE.err} showClose onClose=${() => { LIVE.err = null; rerender(); }} />`}
   </div>`;
 }
-const CallTable = () => html`<${Card} padded=${false} header=${html`<${T} variant="h4">API Calls<//><${T} variant="p3" color="muted">Newest first. Sample shows field names only.<//>`}><div className="sv-scroll" style=${{ maxHeight: 460 }}><${Table} dense rows=${LIVE.calls.map((c, i) => ({ ...c, i }))} rowKey="i" columns=${[{ key: 'm', header: 'Call', noWrap: true }, { key: 'path', header: 'Path', render: r => html`<span className="sv-mono">${r.path}</span>` }, { key: 'status', header: 'Status', noWrap: true, render: r => html`<${Tag} color=${r.ok ? 'green' : 'red'} title=${String(r.status)} />` }, { key: 'ms', header: 'ms', align: 'right' }, { key: 'sample', header: 'Sample', render: r => html`<span className="sv-mono">${r.sample}</span>` }]} /></div><//>`;
+const CallTable = () => html`<${Card} padded=${false} header=${html`<${T} variant="h4">API Calls<//><${T} variant="p3" color="muted">Newest first. Sample shows field names only.<//>`}><div className="sv-scroll" style=${{ maxHeight: 460 }}><${Table} dense rows=${LIVE.calls.map((c, i) => ({ ...c, i }))} rowKey="i" columns=${[{ key: 'm', header: 'Call', noWrap: true }, { key: 'path', header: 'Path', render: r => html`<span className="sv-mono">${r.path}</span>` }, { key: 'status', header: 'Status', noWrap: true, render: r => html`<${Tag} color=${r.ok ? 'green' : 'red'} title=${String(r.status)} />` }, { key: 'ms', header: 'ms', align: 'right' }, { key: 'sample', header: 'Sample', render: r => html`<span className="sv-mono">${r.detail || r.sample}</span>` }]} /></div><//>`;
 const DiagnosticsPage = () => html`<${Head} eyebrow=${`Harness ${VERSION}`} title="Diagnostics" sub="Send me this screen if something fails." /><div className="sv-stack" style=${{ gap: 16 }}><${Card}><${Kv} rows=${[['Mode', LIVE.mode], ['Site', LIVE.site], ['Writes', LIVE.writable ? 'Allowed on this site' : 'Blocked'], ['User', S.mode_user || (LIVE.ext.user && LIVE.ext.user.email)], ['Project', LIVE.pid]]} /><//><${CallTable} /></div>`;
 
 function LiveAccessPage() {
